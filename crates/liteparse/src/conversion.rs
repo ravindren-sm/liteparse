@@ -280,8 +280,15 @@ pub async fn resolve_command_path(command: &str) -> Option<String> {
 }
 
 /// Check if a command is available on Unix-like platforms (via `which`).
+/// On Windows this always returns false — use `is_command_available_windows` instead.
+#[cfg(not(target_os = "windows"))]
 pub async fn is_command_available(command: &str) -> bool {
     execute_command("which", vec![command], 5000).await.is_ok()
+}
+
+#[cfg(target_os = "windows")]
+pub async fn is_command_available(_command: &str) -> bool {
+    false
 }
 
 /// Check if a command is available on Windows (via PowerShell `Get-Command`).
@@ -560,13 +567,17 @@ pub async fn convert_data_to_pdf(
     data: Vec<u8>,
     password: Option<&str>,
 ) -> Result<(ConversionResult, Vec<TempDir>), LiteParseError> {
-    let ext = guess_extension_from_data(&data);
+    let ext = guess_extension_from_data(&data).ok_or_else(|| {
+        LiteParseError::Conversion(
+            "could not detect file format from data bytes; \
+             ensure the input is a valid PDF, DOCX, XLSX, PPTX, or image file"
+                .to_string(),
+        )
+    })?;
     let staging_dir = tempfile::Builder::new()
         .prefix("liteparse-staging-")
         .tempdir()?;
-    let tmp_path = staging_dir
-        .path()
-        .join(format!("input.{}", ext.unwrap_or("bin".to_string())));
+    let tmp_path = staging_dir.path().join(format!("input.{ext}"));
     tokio::fs::write(&tmp_path, data).await?;
     let (converted, output_dir) = convert_to_pdf(tmp_path.to_str().unwrap(), password).await?;
     let mut temps = vec![staging_dir];

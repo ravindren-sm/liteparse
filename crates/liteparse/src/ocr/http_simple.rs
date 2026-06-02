@@ -30,6 +30,8 @@ pub struct HttpOcrResponse {
 pub struct HttpOcrEngine {
     pub name: String,
     server_url: String,
+    // Shared across all recognize() calls — reuses the internal connection pool.
+    client: Client,
 }
 
 impl HttpOcrEngine {
@@ -37,6 +39,7 @@ impl HttpOcrEngine {
         Self {
             name: "http-ocr".to_string(),
             server_url,
+            client: Client::new(),
         }
     }
 }
@@ -67,7 +70,6 @@ impl OcrEngine for HttpOcrEngine {
             let mut png_bytes = Vec::new();
             img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)?;
 
-            let client = Client::new();
             let form = Form::new()
                 .part(
                     "file",
@@ -76,7 +78,8 @@ impl OcrEngine for HttpOcrEngine {
                         .mime_str("image/png")?,
                 )
                 .text("language", options.language.clone());
-            let response: HttpOcrResponse = client
+            let response: HttpOcrResponse = self
+                .client
                 .post(&self.server_url)
                 .multipart(form)
                 .timeout(Duration::from_millis(60000))

@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// Configuration for LiteParse document parsing.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct LiteParseConfig {
     /// OCR language code (Tesseract format: "eng", "fra", "deu", etc.).
     pub ocr_language: String,
@@ -21,7 +22,8 @@ pub struct LiteParseConfig {
     pub output_format: OutputFormat,
     /// Keep very small text that would normally be filtered out.
     pub preserve_very_small_text: bool,
-    /// Password for encrypted/protected documents.
+    /// Password for encrypted/protected documents. Excluded from serialization to avoid leaking secrets.
+    #[serde(skip_serializing)]
     pub password: Option<String>,
     /// Suppress progress output.
     pub quiet: bool,
@@ -35,6 +37,25 @@ pub struct LiteParseConfig {
 pub enum OutputFormat {
     Json,
     Text,
+}
+
+impl fmt::Debug for LiteParseConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LiteParseConfig")
+            .field("ocr_language", &self.ocr_language)
+            .field("ocr_enabled", &self.ocr_enabled)
+            .field("ocr_server_url", &self.ocr_server_url)
+            .field("tessdata_path", &self.tessdata_path)
+            .field("max_pages", &self.max_pages)
+            .field("target_pages", &self.target_pages)
+            .field("dpi", &self.dpi)
+            .field("output_format", &self.output_format)
+            .field("preserve_very_small_text", &self.preserve_very_small_text)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("quiet", &self.quiet)
+            .field("num_workers", &self.num_workers)
+            .finish()
+    }
 }
 
 impl Default for LiteParseConfig {

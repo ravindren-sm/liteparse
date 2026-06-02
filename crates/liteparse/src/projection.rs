@@ -895,23 +895,28 @@ fn update_forward_anchor_right_bound(
 
 fn compress_wide_spaces(line: &str, min_run: usize, replace_with: usize) -> String {
     let mut out = String::with_capacity(line.len());
-    let bytes = line.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b' ' {
-            let start = i;
-            while i < bytes.len() && bytes[i] == b' ' {
-                i += 1;
-            }
-            let run_len = i - start;
-            if run_len >= min_run {
+    let mut space_run = 0usize;
+    for c in line.chars() {
+        if c == ' ' {
+            space_run += 1;
+        } else {
+            if space_run >= min_run {
                 out.push_str(&" ".repeat(replace_with));
             } else {
-                out.push_str(&" ".repeat(run_len));
+                for _ in 0..space_run {
+                    out.push(' ');
+                }
             }
-        } else {
-            out.push(bytes[i] as char);
-            i += 1;
+            space_run = 0;
+            out.push(c);
+        }
+    }
+    // Flush any trailing spaces
+    if space_run >= min_run {
+        out.push_str(&" ".repeat(replace_with));
+    } else {
+        for _ in 0..space_run {
+            out.push(' ');
         }
     }
     out
@@ -926,7 +931,7 @@ fn fix_sparse_blocks(raw_lines: &mut [String], start: usize, end: usize) {
         if line.is_empty() {
             continue;
         }
-        total += line.len();
+        total += line.chars().count();
         whitespace += line.chars().filter(|c| c.is_whitespace()).count();
     }
 
@@ -1363,6 +1368,20 @@ fn render_flowing_block(
     }
 }
 
+fn line_has_mixed_snaps(meta_line: &[BoxMeta]) -> bool {
+    let mut first_snap: Option<SnapKind> = None;
+    for m in meta_line {
+        if let Some(s) = m.snap {
+            match first_snap {
+                None => first_snap = Some(s),
+                Some(fs) if fs != s => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 /// Per-line flowing detection within structured blocks.
 /// Identifies individual lines that should be rendered as flowing text.
 fn detect_and_render_flowing_lines(
@@ -1399,28 +1418,7 @@ fn detect_and_render_flowing_lines(
         let line_end = line.last().map(|b| b.item.x + b.item.width).unwrap_or(0.0);
         let line_span = line_end - line_start;
 
-        // Skip lines where items belong to multiple different snap groups
-        // (e.g., left-column and right-column items on the same line bridged
-        // by a margin line number)
-        let has_mixed_snaps = {
-            let mut first_snap: Option<SnapKind> = None;
-            let mut mixed = false;
-            for m in meta[line_idx].iter() {
-                if let Some(s) = m.snap {
-                    match first_snap {
-                        None => first_snap = Some(s),
-                        Some(fs) if fs != s => {
-                            mixed = true;
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            mixed
-        };
-
-        if !has_mixed_snaps
+        if !line_has_mixed_snaps(&meta[line_idx])
             && line_span > page_width * FLOWING_WIDE_LINE_RATIO
             && line_max_gap(line) < column_gap_threshold
             && !line_has_column_gap(line, median_width, page_width)
@@ -1435,24 +1433,7 @@ fn detect_and_render_flowing_lines(
         if flowing_lines.contains(&line_idx) || line.is_empty() {
             continue;
         }
-        let has_mixed_snaps = {
-            let mut first_snap: Option<SnapKind> = None;
-            let mut mixed = false;
-            for m in meta[line_idx].iter() {
-                if let Some(s) = m.snap {
-                    match first_snap {
-                        None => first_snap = Some(s),
-                        Some(fs) if fs != s => {
-                            mixed = true;
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            mixed
-        };
-        if !has_mixed_snaps
+        if !line_has_mixed_snaps(&meta[line_idx])
             && line_idx > block.start
             && flowing_lines.contains(&(line_idx - 1))
             && line_max_gap(line) < column_gap_threshold
@@ -1467,24 +1448,7 @@ fn detect_and_render_flowing_lines(
         if flowing_lines.contains(&line_idx) || lines[line_idx].is_empty() {
             continue;
         }
-        let has_mixed_snaps = {
-            let mut first_snap: Option<SnapKind> = None;
-            let mut mixed = false;
-            for m in meta[line_idx].iter() {
-                if let Some(s) = m.snap {
-                    match first_snap {
-                        None => first_snap = Some(s),
-                        Some(fs) if fs != s => {
-                            mixed = true;
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            mixed
-        };
-        if !has_mixed_snaps
+        if !line_has_mixed_snaps(&meta[line_idx])
             && line_idx + 1 < block.end
             && flowing_lines.contains(&(line_idx + 1))
             && line_max_gap(&lines[line_idx]) < column_gap_threshold
@@ -1937,6 +1901,10 @@ fn project_to_grid(
         left_snaps.sort_unstable();
         right_snaps.sort_unstable();
         center_snaps.sort_unstable();
+        // Offsets advance O(1) instead of Vec::remove(0) O(n) shifting
+        let mut left_off = 0usize;
+        let mut right_off = 0usize;
+        let mut center_off = 0usize;
 
         let mut floating_set: HashSet<i32> = HashSet::new();
         for line_idx in block.start..block.end {
@@ -1952,9 +1920,9 @@ fn project_to_grid(
         // --- Main rendering loop (scoped to block) ---
         let mut has_changed = true;
         while has_changed
-            || !left_snaps.is_empty()
-            || !right_snaps.is_empty()
-            || !center_snaps.is_empty()
+            || left_off < left_snaps.len()
+            || right_off < right_snaps.len()
+            || center_off < center_snaps.len()
         {
             has_changed = false;
 
@@ -1975,10 +1943,10 @@ fn project_to_grid(
                             lines[line_idx][box_idx].item.x
                                 + lines[line_idx][box_idx].item.width * 0.5,
                         );
-                        if left_snaps.first().copied().is_some_and(|v| v < x_key)
-                            || right_snaps.first().copied().is_some_and(|v| v < x_key)
+                        if left_snaps.get(left_off).copied().is_some_and(|v| v < x_key)
+                            || right_snaps.get(right_off).copied().is_some_and(|v| v < x_key)
                             || center_snaps
-                                .first()
+                                .get(center_off)
                                 .copied()
                                 .is_some_and(|v| v < center_key)
                         {
@@ -1988,9 +1956,9 @@ fn project_to_grid(
                         // Force-unsnapped items (e.g. short right-column lines)
                         // must wait until ALL snaps are processed so that forward
                         // anchors from their column neighbors are established.
-                        if !left_snaps.is_empty()
-                            || !right_snaps.is_empty()
-                            || !center_snaps.is_empty()
+                        if left_off < left_snaps.len()
+                            || right_off < right_snaps.len()
+                            || center_off < center_snaps.len()
                         {
                             continue;
                         }
@@ -2072,13 +2040,13 @@ fn project_to_grid(
                     let target_len = char_len(&raw_lines[line_idx]) + next_should_space;
 
                     update_forward_anchor_right_bound(
-                        &left_snaps,
+                        &left_snaps[left_off..],
                         &mut forward_left,
                         right_bound,
                         target_len,
                     );
                     update_forward_anchor_right_bound(
-                        &right_snaps,
+                        &right_snaps[right_off..],
                         &mut forward_right,
                         right_bound,
                         target_len,
@@ -2093,9 +2061,9 @@ fn project_to_grid(
             }
 
             // Pick next snap to process
-            let left_first = left_snaps.first().copied();
-            let right_first = right_snaps.first().copied();
-            let center_first = center_snaps.first().copied();
+            let left_first = left_snaps.get(left_off).copied();
+            let right_first = right_snaps.get(right_off).copied();
+            let center_first = center_snaps.get(center_off).copied();
 
             let next_kind = match (left_first, right_first, center_first) {
                 (None, None, None) => None,
@@ -2133,9 +2101,9 @@ fn project_to_grid(
             };
 
             let current_anchor = match kind {
-                SnapKind::Left => left_snaps.first().copied(),
-                SnapKind::Right => right_snaps.first().copied(),
-                SnapKind::Center => center_snaps.first().copied(),
+                SnapKind::Left => left_snaps.get(left_off).copied(),
+                SnapKind::Right => right_snaps.get(right_off).copied(),
+                SnapKind::Center => center_snaps.get(center_off).copied(),
             };
 
             let Some(current_anchor) = current_anchor else {
@@ -2176,15 +2144,9 @@ fn project_to_grid(
 
             if turn_items.is_empty() {
                 match kind {
-                    SnapKind::Left => {
-                        left_snaps.remove(0);
-                    }
-                    SnapKind::Right => {
-                        right_snaps.remove(0);
-                    }
-                    SnapKind::Center => {
-                        center_snaps.remove(0);
-                    }
+                    SnapKind::Left => left_off += 1,
+                    SnapKind::Right => right_off += 1,
+                    SnapKind::Center => center_off += 1,
                 }
                 continue;
             }
@@ -2330,13 +2292,13 @@ fn project_to_grid(
                 let right_bound = anchor_key(bbox_x + bbox_w);
                 let target_len = char_len(&raw_lines[line_idx]) + next_should_space;
                 update_forward_anchor_right_bound(
-                    &left_snaps,
+                    &left_snaps[left_off..],
                     &mut forward_left,
                     right_bound,
                     target_len,
                 );
                 update_forward_anchor_right_bound(
-                    &right_snaps,
+                    &right_snaps[right_off..],
                     &mut forward_right,
                     right_bound,
                     target_len,
@@ -2350,15 +2312,9 @@ fn project_to_grid(
             }
 
             match kind {
-                SnapKind::Left => {
-                    left_snaps.remove(0);
-                }
-                SnapKind::Right => {
-                    right_snaps.remove(0);
-                }
-                SnapKind::Center => {
-                    center_snaps.remove(0);
-                }
+                SnapKind::Left => left_off += 1,
+                SnapKind::Right => right_off += 1,
+                SnapKind::Center => center_off += 1,
             }
         }
 
@@ -2610,7 +2566,7 @@ fn clean_rendered_text(text: &str) -> String {
         if line.trim().is_empty() {
             continue;
         }
-        let leading = line.len() - line.trim_start().len();
+        let leading = line.chars().take_while(|c| c.is_whitespace()).count();
         min_x = Some(min_x.map_or(leading, |m: usize| m.min(leading)));
         if min_y.is_none() {
             min_y = Some(i);
@@ -2626,8 +2582,9 @@ fn clean_rendered_text(text: &str) -> String {
     lines[min_y..=max_y]
         .iter()
         .map(|line| {
-            if line.len() > min_x {
-                &line[min_x..]
+            // Find the byte offset of the min_x-th char boundary so we can slice safely.
+            if let Some((byte_offset, _)) = line.char_indices().nth(min_x) {
+                &line[byte_offset..]
             } else {
                 line.trim_end()
             }
