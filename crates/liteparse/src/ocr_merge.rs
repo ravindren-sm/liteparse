@@ -87,19 +87,23 @@ pub(crate) async fn ocr_and_merge_rendered(
 
     for r in rendered {
         let engine = ocr_engine.clone();
-        let sem = semaphore.clone();
         let language = ocr_language.to_string();
         let page_number = pages[r.idx].page_number;
         let rt_handle = handle.clone();
+
+        // Acquire the permit in async context so we never call block_on(acquire)
+        // from inside a spawn_blocking closure (which risks starving the runtime).
+        let permit = semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("semaphore closed");
 
         handles.push((
             r.idx,
             page_number,
             tokio::task::spawn_blocking(move || {
-                // Block this thread until a permit is available.
-                let _permit = rt_handle
-                    .block_on(sem.acquire_owned())
-                    .expect("semaphore closed");
+                let _permit = permit; // held for task duration; dropped when done
                 let options = OcrOptions { language };
                 rt_handle.block_on(engine.recognize(&r.rgb_bytes, r.width, r.height, &options))
             }),

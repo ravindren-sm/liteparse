@@ -75,6 +75,7 @@ pub fn screenshot(
     dpi: f32,
     output_path: &str,
     password: Option<&str>,
+    quiet: bool,
 ) -> Result<(), LiteParseError> {
     let input = PdfInput::Path(pdf_path.to_string());
     let pages = render_pages_to_png(&input, Some(&[page_num]), dpi, password)?;
@@ -85,10 +86,12 @@ pub fn screenshot(
 
     std::fs::write(output_path, &page.png_bytes)?;
 
-    eprintln!(
-        "[rust-bin] rendered page {} at {dpi} DPI → {output_path} ({}×{})",
-        page_num, page.width, page.height
-    );
+    if !quiet {
+        eprintln!(
+            "[rust-bin] rendered page {} at {dpi} DPI → {output_path} ({}×{})",
+            page_num, page.width, page.height
+        );
+    }
 
     Ok(())
 }
@@ -161,6 +164,7 @@ mod tests {
             72.0,
             "/tmp/out.png",
             None,
+            false,
         );
         assert!(r.is_err());
     }

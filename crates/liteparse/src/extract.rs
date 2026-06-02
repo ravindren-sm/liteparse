@@ -660,6 +660,9 @@ impl SegmentBuilder {
 
         // Font object for ascent/descent/glyph widths/buggy detection
         if let Some(obj) = ch.text_object() {
+            // SAFETY: `obj` is a live text object borrowed from the current page, which
+            // remains valid for the duration of this character-extraction loop. No other
+            // thread holds a mutable reference to this page or its objects.
             if let Some(font) = unsafe { Font::from_text_object(obj) } {
                 if let Some(name) = font.base_name() {
                     let ft = font.font_type();
